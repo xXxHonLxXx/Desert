@@ -277,7 +277,7 @@ function render(){
  document.querySelectorAll('[data-view]').forEach(button=>button.setAttribute('aria-selected',String(button.dataset.view===view)));
  if(memberView){renderRoster();return;}
  const assignedNames=new Set(activeSlots().map(slot=>slot.player));
- get('importCleanup').hidden=!findImportText().length;
+ get('importCleanup').hidden=!planImportRepair().rows.length;
  const pending=state.starters[team].filter(name=>!assignedNames.has(name)&&!isImportText(name));
  get('starterPool').hidden=!pending.length;
  get('starterNames').textContent=pending.join(' · ');
@@ -421,19 +421,43 @@ const collapseOCRRepeats=text=>text.replace(/([\p{L}])\1+/gu,'$1');
 const importText=/(?:\b(?:kampf[\s-]*kraft|combat power)\b|\b(?:level|lvl?)\s*[.:]?\s*\d)/iu;
 const isImportText=name=>pollHeading.test(name.trim())||importText.test(name);
 const playerNames=names=>names.filter(name=>name&&!isImportText(name));
-function findImportText(){
- const storedNames=[...state.members];
+function planImportRepair(){
+ const remove=new Set(state.members.filter(isImportText));
+ const pools=[];
+ const baseline=new Set(seed.members);
  for(const which of ['a','b']){
-  storedNames.push(...state.starters[which],...state.reserves[which]);
+  for(const role of ['starters','reserves']){
+   const names=state[role][which];
+   names.filter(isImportText).forEach(name=>remove.add(name));
+   const first=names.findIndex(name=>pollHeading.test(name.trim()));
+   const last=names.findLastIndex(name=>importText.test(name));
+   if(first<0||last<=first)continue;
+   const rows=names.slice(first,last+1);
+   const suspect=new Set(rows);
+   const rosterStart=state.members.indexOf(names[first]);
+   // Names already in the roster before this poll import can still be valid.
+   const roster=state.members.filter((name,index)=>!suspect.has(name)||baseline.has(name)||(rosterStart>=0&&index<rosterStart));
+   const trusted=new Set(roster);
+   const restored=[...new Set(screenshotNames(rows.join('\n'),role,roster)[role])];
+   const recovered=new Set(restored);
+   rows.filter(name=>!trusted.has(name)&&!recovered.has(name)).forEach(name=>remove.add(name));
+   const cleanRows=[...new Set([...restored,...rows.filter(name=>trusted.has(name)&&!isImportText(name))])];
+   const values=[...new Set([...names.slice(0,first),...cleanRows,...names.slice(last+1)])];
+   pools.push({which,role,values,restored});
+  }
  }
- return [...new Set(storedNames.filter(isImportText))];
+ return {rows:[...remove],pools};
 }
 get('removeImportText').addEventListener('click',()=>{
- const rows=findImportText();
+ const {rows,pools}=planImportRepair();
  if(!rows.length)return;
- if(!window.confirm('Diese Import-Textreste aus der Mitgliederliste und beiden Teams entfernen?\n\n'+rows.join('\n')))return;
+ const recovered=pools.filter(pool=>pool.restored.length).map(({which,role,restored})=>
+  'Team '+which.toUpperCase()+' · '+(role==='starters'?'Stammspieler':'Ersatzspieler')+': '+restored.join(', '));
+ const preview=recovered.length?'Die folgenden Spielernamen werden aus dem alten Import übernommen:\n'+recovered.join('\n')+'\n\n':'';
+ if(!window.confirm(preview+'Diese alten Textreste aus der Mitgliederliste und den Teams entfernen?\n\n'+rows.join('\n')))return;
+ for(const {which,role,values} of pools)state[role][which]=values;
  removeMembers(rows);
- if(!get('status').textContent)get('status').textContent=rows.length+' Import-Textreste entfernt.';
+ if(!get('status').textContent)get('status').textContent=rows.length+' alte Import-Textreste entfernt.';
 });
 
 function findRosterNames(line,roster,repeated){
@@ -456,11 +480,11 @@ function findRosterNames(line,roster,repeated){
  return results;
 }
 
-function screenshotNames(text,selectedRole){
+function screenshotNames(text,selectedRole,members=state.members){
  const names={starters:[],reserves:[],unknown:[]};
  const roster={names:new Map(),maxLength:0};
  const repeated=new Map();
- for(const name of new Set(state.members)){
+ for(const name of new Set(members)){
   if(isImportText(name))continue;
   const key=compactName(name);
   if(!key||!/[\p{L}]/u.test(key))continue;
