@@ -98,7 +98,7 @@ input,select,textarea{background:var(--paper);border-color:var(--line);color:var
 <dialog id="registrationDialog">
  <div class="dialog-top"><h2 id="registrationTitle">Anmeldungen importieren</h2><button type="button" data-close="registrationDialog" aria-label="Schließen">✕</button></div>
  <form id="registrationForm">
-  <p class="muted">Wähle einen Screenshot aus Fotos oder Dateien. Ein Ausschnitt mit den Spielernamen lässt sich am besten lesen. Für getrennte Listen kannst du nacheinander je ein Bild auswählen. Prüfe die Namen vor dem Übernehmen.</p>
+  <p class="muted">Wähle einen Screenshot aus Fotos oder Dateien. Der Planer übernimmt nur Treffer aus deiner Mitgliederliste. Für getrennte Listen kannst du nacheinander je ein Bild auswählen. Prüfe die Namen vor dem Übernehmen.</p>
   <div class="registration-lists">
    <label>Liste im Screenshot
     <select id="registrationRole"><option value="auto">Rolle aus Überschrift erkennen</option><option value="starters">Stammspieler</option><option value="reserves">Ersatzspieler</option></select>
@@ -404,14 +404,52 @@ const registrationFields={
  starters:get('registrationStarters'),reserves:get('registrationReserves'),unknown:get('registrationUnknown')
 };
 const rosterKey=name=>name.normalize('NFKC').trim().replace(/\s+/gu,' ').toLowerCase();
-const roleName=value=>value==='starters'?'Stammspieler':'Ersatzspieler';
 const rolePatterns={
  starters:'stamm(?:spieler)?|feste?(?: spieler)?|starters?|main(?: players?)?|regulars?',
  reserves:'ersatz(?:spieler)?|reserves?|substitutes?|subs?'
 };
+const pollHeading=/^(?:stimmberechtigte mitglieder|in dieser abstimmung|eligible (?:voters|members)|(?:in )?this poll|option\s*\d+(?:\s+gewählt)?)/iu;
+const pollStat=/\b(?:kampfkraft|combat power|level|lvl?)\s*[.:]?\s*\d[\d.,]*/giu;
+const nameWords=text=>text.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().match(/[\p{L}\p{N}]+/gu)||[];
+const compactName=text=>nameWords(text).join('');
+const collapseOCRRepeats=text=>text.replace(/([\p{L}])\1+/gu,'$1');
+const includesPollStat=text=>text.replace(pollStat,'')!==text;
+
+function findRosterNames(line,roster,repeated){
+ const words=nameWords(line.replace(pollStat,' '));
+ const results=[];
+ for(let start=0;start<words.length;start++){
+  let key='', match, end=start;
+  for(let next=start;next<words.length;next++){
+   key+=words[next];
+   if(key.length>roster.maxLength+4)break;
+   // Short names are ambiguous inside longer OCR lines.
+   if(key.length<4&&(start!==0||next!==words.length-1))continue;
+   const exact=roster.names.get(key);
+   const nearby=key.length>=5?repeated.get(collapseOCRRepeats(key)):null;
+   const candidate=exact?.length===1?exact[0]:!exact&&nearby?.length===1?nearby[0]:null;
+   if(candidate){match=candidate;end=next;}
+  }
+  if(match){results.push(match);start=end;}
+ }
+ return results;
+}
+
 function screenshotNames(text,selectedRole){
  const names={starters:[],reserves:[],unknown:[]};
- const known=new Map(state.members.map(name=>[rosterKey(name),name]));
+ const roster={names:new Map(),maxLength:0};
+ const repeated=new Map();
+ for(const name of new Set(state.members)){
+  if(pollHeading.test(name.trim())||includesPollStat(name))continue;
+  const key=compactName(name);
+  if(!key||!/[\p{L}]/u.test(key))continue;
+  roster.maxLength=Math.max(roster.maxLength,key.length);
+  for(const [map,normalized] of [[roster.names,key],[repeated,collapseOCRRepeats(key)]]){
+   const matches=map.get(normalized)||[];
+   matches.push(name);
+   map.set(normalized,matches);
+  }
+ }
  const headings=Object.entries(rolePatterns).map(([role,pattern])=>[
   role,new RegExp('^(?:'+pattern+')(?:\\s*[/|]\\s*(?:'+pattern+'))?\\s*(?:\\(?\\d+(?:\\s*/\\s*\\d+)?\\)?)?\\s*(?::\\s*(.*))?$','iu'),
   new RegExp('\\s+(?:[·|–—-]\\s*|\\(\\s*)(?:'+pattern+')\\)?$','iu')
@@ -424,13 +462,17 @@ function screenshotNames(text,selectedRole){
    if(selectedRole==='auto')role=heading[0];
    line=line.match(heading[1])[1]||'';
   }
+  if(!line)continue;
+  if(pollHeading.test(line)){
+   // The game can put the first name after the option text on the same line.
+   const optionEnd=line.match(/\b(?:gewählt|selected|chosen)\s*[:.]?\s*/iu);
+   if(!optionEnd)continue;
+   line=line.slice(optionEnd.index+optionEnd[0].length);
+  }
   const suffix=headings.find(([, ,pattern])=>pattern.test(line));
   if(suffix)line=line.replace(suffix[2],'').trim();
-  if(!line||line.length>80||!/[\p{L}\p{N}]/u.test(line))continue;
-  const exact=known.get(rosterKey(line));
-  if(!exact&&/^(?:team\s+[ab]|wüstensturm|desert storm|anmeldungen?|sign[ -]?ups?|spieler(?:name)?|players?|teilnehmer|teilnahme|angemeldet|keine teilnahme|kann nicht|abwesend|declined|unavailable|\d+(?:\s*[:/]\s*\d+)?)$/iu.test(line))continue;
   const target=selectedRole==='auto'&&suffix?suffix[0]:role;
-  names[target].push(exact||line);
+  names[target].push(...findRosterNames(line,roster,repeated));
  }
  return names;
 }
@@ -547,8 +589,8 @@ registrationImage.addEventListener('change',async()=>{
   for(const [type,values] of Object.entries(names))appendRegistrationNames(type,values);
   get('registrationUnsorted').hidden=!registrationFields.unknown.value;
   registrationStatus.textContent=Object.values(names).some(list=>list.length)
-   ?'Bitte prüfe Schreibweise und Rolle der erkannten Namen.'
-   :'Keine Namen erkannt. Wähle einen engeren Bildausschnitt oder trage die Namen unten ein.';
+   ?'Bitte prüfe die gefundenen Mitglieder und ihre Rolle. Fehlende Namen kannst du unten ergänzen.'
+   :'Keine eindeutigen Treffer in der Mitgliederliste. Wähle einen engeren Ausschnitt oder trage die Namen unten ein.';
  }catch{
   if(isCurrent())registrationStatus.textContent=failureMessage;
  }finally{
