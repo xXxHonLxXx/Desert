@@ -25,7 +25,21 @@ createServer(async (req, res) => {
     const method = req.method || 'GET';
     const ocrType = ocrFiles.get(url.pathname);
     if (method === 'GET' && ocrType) {
-      const file = await readFile(new URL('.'+url.pathname, import.meta.url));
+      const name = url.pathname.slice('/ocr/'.length);
+      let file;
+      try {
+        try {
+          file = await readFile(new URL('./ocr/'+name, import.meta.url));
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          file = await readFile(new URL('./'+name, import.meta.url));
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        res.writeHead(404, {'Content-Type':'text/plain; charset=utf-8'});
+        res.end('Datei für die Texterkennung fehlt: '+name);
+        return;
+      }
       res.writeHead(200, {
         'Content-Type': ocrType,
         'Content-Length': file.length,
