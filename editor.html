@@ -761,10 +761,10 @@ function wrapImageText(context,text,width){
  if(line)lines.push(line);
  return lines.length?lines:['—'];
 }
-function buildPlanImage(banner,icons){
+function buildPlanImage(banner,icons,plan){
  const canvas=el('canvas'), context=canvas.getContext('2d');
  if(!context)throw new Error('Canvas unavailable');
- const blue=team==='b';
+ const blue=plan.team==='b';
  const colors=blue
   ?{paper:'#f1f6ff',ink:'#18314b',accent:'#244f88',line:'#9ebade',tint:'#deebff',light:'#fbfdff'}
   :{paper:'#fff7e2',ink:'#312410',accent:'#895007',line:'#d5b878',tint:'#fff1c9',light:'#fffdf7'};
@@ -772,13 +772,12 @@ function buildPlanImage(banner,icons){
  const font='20px system-ui, sans-serif', lineHeight=27;
  context.font=font;
  const headers=['Gebäude','Zum Start','Ab Minute 10','Ersatzspieler'].map(uiLabel);
- const rows=planImageRows().map(row=>row.map((items,i)=>(
+ const rows=plan.rows.map(row=>row.map((items,i)=>(
   (items.length?items:['—']).flatMap(item=>String(item).split('\n').flatMap(line=>wrapImageText(context,line,widths[i]-24-(i===0?47:0))))
  )));
  const rowHeights=rows.map(row=>Math.max(...row.map(cell=>cell.length))*lineHeight+24);
- const reserveNames=playerNames(state.reserves[team]);
- const reserveLines=wrapImageText(context,reserveNames.join(' · ')||'Keine Ersatzspieler eingetragen.',width-180);
- const supporterLines=wrapImageText(context,state.supporters[team].join(' · ')||'—',width-226);
+ const reserveLines=wrapImageText(context,plan.reserves.join(' · ')||'Keine Ersatzspieler eingetragen.',width-180);
+ const supporterLines=wrapImageText(context,plan.supporters.join(' · ')||'—',width-226);
  const bannerHeight=147, gridTop=bannerHeight+12;
  const supporterHeight=Math.max(158,52+supporterLines.length*lineHeight);
  const reserveHeight=Math.max(115,52+reserveLines.length*lineHeight);
@@ -807,7 +806,7 @@ function buildPlanImage(banner,icons){
  const titleLeft=148;
  context.font='bold 44px Georgia, serif';context.fillStyle='#fff0b8';
  context.fillText('HONL · Wüstensturm',titleLeft,39,width-2*titleLeft);
- const subtitle=datedTeamLabel();
+ const subtitle=plan.subtitle;
  context.font='bold '+font;
  box(titleLeft,96,Math.max(330,Math.ceil(context.measureText(subtitle).width)+24),31,'#f6cd73');
  label(subtitle,titleLeft+12,100,'#422309','bold');
@@ -858,10 +857,18 @@ function buildPlanImage(banner,icons){
 }
 get('downloadImage').addEventListener('click',async()=>{
  const button=get('downloadImage');
- const filename='HONL-Wuestensturm-Team-'+team.toUpperCase()+'.png';
+ const date=formatEventDate(state.eventDates[team]);
+ const filename=['Wüste','Team',team.toUpperCase(),date].filter(Boolean).join('_')+'.png';
  button.disabled=true;
  const fail=()=>{get('status').textContent='Das Bild konnte in diesem Browser nicht erstellt werden.';button.disabled=false;};
  try{
+  const plan={
+   team,
+   subtitle:datedTeamLabel(),
+   rows:planImageRows(),
+   reserves:playerNames(state.reserves[team]),
+   supporters:[...state.supporters[team]]
+  };
   const banner=new Image();
   const background=getComputedStyle(document.querySelector('.mast>div:first-child')).backgroundImage;
   const imageUrl=background.match(/data:image\/webp;base64,[A-Za-z0-9+/=]+/)?.[0];
@@ -871,7 +878,7 @@ get('downloadImage').addEventListener('click',async()=>{
    icon.src=url;
    try{await icon.decode();return [name,icon];}catch{return [name,null];}
   }));
-  buildPlanImage(banner.naturalWidth?banner:null,Object.fromEntries(loaded)).toBlob(blob=>{
+  buildPlanImage(banner.naturalWidth?banner:null,Object.fromEntries(loaded),plan).toBlob(blob=>{
    if(!blob){fail();return;}
    const url=URL.createObjectURL(blob), link=el('a');
    link.href=url;link.download=filename;document.body.append(link);link.click();link.remove();
